@@ -29,7 +29,6 @@ conn, err := c.DialIsolated(ctx, "engagement-42", "tcp", "example.com:443")
 | `crypto/fast` | CREATE_FAST handshake, KDF-TOR | tor-spec §5.1.5, §5.2.1 |
 | `circuit` | CREATE_FAST / CREATE2 / EXTEND2, relay cell crypto, BEGIN / BEGIN_DIR streams, authenticated circuit SENDMEs, stream flow control, RELAY_EARLY accounting | tor-spec §5, §6, §7 |
 | `hs` | onion service descriptors (both layers, client auth), HSDir hash ring, introduction and rendezvous client | rend-spec-v3 §2–4 |
-| `path` | relay selection with bandwidth weights, families, subnets, guards | path-spec; guard-spec |
 | `dirclient` | bootstrap from fallbacks over BEGIN_DIR, consensus + certificate download and verification, microdescriptor download | dir-spec §4, §5 |
 | `path` | relay selection with consensus bandwidth weights, family and subnet rules, persistent guards (guard-spec) | path-spec §2.2; guard-spec |
 | `gtor` (root) | `Client`: bootstrap, directory cache and refresh, circuit reuse and isolation, `Dial` | |
