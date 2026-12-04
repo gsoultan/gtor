@@ -21,6 +21,9 @@ type Microdesc struct {
 	Ed25519ID  [32]byte // "id ed25519"
 	HasEd25519 bool
 	Family     []string
+	// FamilyIDs are "family-ids" entries (proposal 321 "happy families"):
+	// relays sharing any family ID are in the same family.
+	FamilyIDs []string
 	Policy4    string // "p" summary, e.g. "accept 80,443"
 	Policy6    string
 }
@@ -110,6 +113,8 @@ func ParseMicrodesc(doc []byte) (*Microdesc, error) {
 			}
 		case "family":
 			m.Family = f[1:]
+		case "family-ids":
+			m.FamilyIDs = f[1:]
 		case "p":
 			m.Policy4 = strings.Join(f[1:], " ")
 		case "p6":

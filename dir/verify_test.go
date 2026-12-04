@@ -131,3 +131,27 @@ func TestBuiltinLists(t *testing.T) {
 		seen[f.RSA] = true
 	}
 }
+
+func TestPolicyAllows(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		port uint16
+		want bool
+	}{
+		{"accept 80,443", 443, true},
+		{"accept 80,443", 22, false},
+		{"accept 20-23,43,53,79-81,88,110,143,194,220,389,443", 81, true},
+		{"reject 25,119,135-139,445,563,1214,4661-4666,6346-6429,6699,6881-6999", 443, true},
+		{"reject 25,119,135-139", 137, false},
+		{"reject 1-65535", 80, false},
+		{"", 80, false},
+		{"accept x", 80, false},
+	} {
+		if got := PolicyAllows(c.s, c.port); got != c.want {
+			t.Errorf("%q port %d = %v", c.s, c.port, got)
+		}
+	}
+	if PolicyAllowsAny("reject 1-65535") || !PolicyAllowsAny("accept 443") || !PolicyAllowsAny("reject 25") {
+		t.Fatal("PolicyAllowsAny")
+	}
+}
