@@ -10,3 +10,10 @@ not part of the gtor library.
   consensus from a chutney test network and the matching authority certificates.
 - `cert/certs_test.go`: CERTS cell certificates (types 2, 4, 5, 7) from a
   chutney network.
+
+# Built-in network data
+
+`dir/authorities.go` (authority v3 identities and addresses) and
+`dir/fallbacks_gen.go` (the fallback directory list) are public network
+data as shipped by Arti `tor-dircommon` 0.45.0 (MIT OR Apache-2.0), which
+mirrors the lists in C tor. Refresh them when Tor publishes new lists.

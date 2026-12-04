@@ -30,7 +30,9 @@ var ErrClosed = errors.New("link: closed")
 // DestroyedError reports a circuit the relay destroyed.
 type DestroyedError struct{ Reason cell.DestroyReason }
 
-func (e *DestroyedError) Error() string { return fmt.Sprintf("link: circuit destroyed (reason %d)", e.Reason) }
+func (e *DestroyedError) Error() string {
+	return fmt.Sprintf("link: circuit destroyed (reason %d)", e.Reason)
+}
 
 // Channel multiplexes circuits over one link connection (tor-spec §5).
 type Channel struct {
