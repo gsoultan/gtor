@@ -3,12 +3,17 @@
 A Tor client written from scratch in pure Go, built to the Tor specification.
 No C, no cgo, no `tor` binary.
 
-Status: **M1 to M4 done**. gtor can bootstrap from a fallback directory,
+Status: **M1 to M5 done** (padding and live conformance checks remain). gtor can bootstrap from a fallback directory,
 verify the consensus against the directory authorities, download
 microdescriptors, build three-hop circuits, carry streams and connect to v3
 onion services (`.onion` addresses, with optional client auth and
 vanguards-lite). Live testing against the real network is done with
-`cmd/gtor-check` (see below). The SOCKS front end (M5) is next.
+`cmd/gtor-check` (see below). `cmd/gtor` runs it as a SOCKS5 proxy, a
+drop-in for a tor `SocksPort`:
+
+```sh
+go run ./cmd/gtor -socks 127.0.0.1:9050 -data ~/.gtor
+```
 
 ```go
 c, err := gtor.New(gtor.Config{DataDir: "/var/lib/myapp/tor"})
@@ -29,6 +34,7 @@ conn, err := c.DialIsolated(ctx, "engagement-42", "tcp", "example.com:443")
 | `crypto/fast` | CREATE_FAST handshake, KDF-TOR | tor-spec §5.1.5, §5.2.1 |
 | `circuit` | CREATE_FAST / CREATE2 / EXTEND2, relay cell crypto, BEGIN / BEGIN_DIR streams, authenticated circuit SENDMEs, stream flow control, RELAY_EARLY accounting | tor-spec §5, §6, §7 |
 | `hs` | onion service descriptors (both layers, client auth), HSDir hash ring, introduction and rendezvous client | rend-spec-v3 §2–4 |
+| `socks` | SOCKS5 front end with credential isolation and onion error codes | RFC 1928, RFC 1929; socks-extensions; prop 304 |
 | `dirclient` | bootstrap from fallbacks over BEGIN_DIR, consensus + certificate download and verification, microdescriptor download | dir-spec §4, §5 |
 | `path` | relay selection with consensus bandwidth weights, family and subnet rules, persistent guards (guard-spec) | path-spec §2.2; guard-spec |
 | `gtor` (root) | `Client`: bootstrap, directory cache and refresh, circuit reuse and isolation, `Dial` | |
