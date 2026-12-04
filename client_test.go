@@ -12,12 +12,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/gsoultan/gtor/internal/testnet"
 	"github.com/gsoultan/gtor/internal/testnet/onionsvc"
 	"github.com/gsoultan/gtor/onion"
+	"github.com/gsoultan/gtor/socks"
 )
 
 func testNetwork(t *testing.T) *testnet.Network {
@@ -159,5 +162,49 @@ func TestClientOnionService(t *testing.T) {
 	conn2.Close()
 	if svc.Introductions() != 1 {
 		t.Errorf("introductions = %d, want 1 (rendezvous circuit reuse)", svc.Introductions())
+	}
+}
+
+func TestSOCKSFrontEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	nw := testNetwork(t)
+	svc, err := onionsvc.Start(nw, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	c := testClient(t, nw, t.TempDir())
+	if err := c.Bootstrap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &socks.Server{Dialer: c}
+	go srv.Serve(ln)
+	defer srv.Close()
+	for _, host := range []string{"echo.example:7", svc.Addr.String() + ":80"} {
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(30 * time.Second))
+		h, p, _ := net.SplitHostPort(host)
+		port, _ := strconv.Atoi(p)
+		req := []byte{5, 1, 0, 5, 1, 0, 3, byte(len(h))}
+		req = append(req, h...)
+		req = append(req, byte(port>>8), byte(port))
+		conn.Write(append(req, "through socks"...))
+		rep := make([]byte, 12)
+		if _, err := io.ReadFull(conn, rep); err != nil || rep[3] != 0 {
+			t.Fatalf("%s: reply %x %v", host, rep, err)
+		}
+		got := make([]byte, len("through socks"))
+		if _, err := io.ReadFull(conn, got); err != nil || string(got) != "through socks" {
+			t.Fatalf("%s: echo %q %v", host, got, err)
+		}
+		conn.Close()
 	}
 }

@@ -63,6 +63,9 @@ const introMinPlaintext = 246
 // ErrUnreachable is returned when no introduction point worked.
 var ErrUnreachable = errors.New("hs: onion service unreachable")
 
+// ErrDescriptorNotFound is returned when no responsible HSDir had a descriptor.
+var ErrDescriptorNotFound = errors.New("hs: descriptor not found")
+
 // Dial connects to port on the onion service at addr and opens a stream.
 func (c *Client) Dial(ctx context.Context, addr string, port uint16) (*circuit.Stream, error) {
 	circ, err := c.Rendezvous(ctx, addr)
@@ -163,7 +166,7 @@ func (c *Client) descriptor(ctx context.Context, a onion.Address, ring Ring, bli
 		c.mu.Unlock()
 		return desc, nil
 	}
-	return nil, fmt.Errorf("hs: descriptor not found on %d HSDirs: %w", len(dirs), errors.Join(errs...))
+	return nil, fmt.Errorf("%w on %d HSDirs: %w", ErrDescriptorNotFound, len(dirs), errors.Join(errs...))
 }
 
 func (c *Client) connect(ctx context.Context, desc *Descriptor, subcred [32]byte) (*circuit.Circuit, error) {
