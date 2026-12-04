@@ -265,3 +265,20 @@ func ParseCreated2(p []byte) ([]byte, error) {
 
 // DestroyReason is the one-byte reason in a DESTROY cell (tor-spec §5.4).
 type DestroyReason uint8
+
+// Destroy reasons (tor-spec §5.4).
+const (
+	DestroyNone          DestroyReason = 0
+	DestroyProtocol      DestroyReason = 1
+	DestroyInternal      DestroyReason = 2
+	DestroyRequested     DestroyReason = 3
+	DestroyHibernating   DestroyReason = 4
+	DestroyResourceLimit DestroyReason = 5
+	DestroyConnectFailed DestroyReason = 6
+	DestroyORIdentity    DestroyReason = 7
+	DestroyChannelClosed DestroyReason = 8
+	DestroyFinished      DestroyReason = 9
+	DestroyTimeout       DestroyReason = 10
+	DestroyDestroyed     DestroyReason = 11
+	DestroyNoSuchService DestroyReason = 12
+)
