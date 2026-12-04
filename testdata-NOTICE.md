@@ -7,6 +7,7 @@ Copyright (c) The Tor Project, Inc. They are used only as test inputs and are
 not part of the gtor library.
 
 - `dir/testdata/microdesc2.txt`: microdescriptors.
+- `hs/testdata/hsdesc1.txt`, `hs/testdata/hsdesc2.txt`: onion service descriptors (the second uses client authorization) with their blinded keys, subcredentials and client key.
 - `dir/testdata/mdconsensus1.txt`, `dir/testdata/authcerts2.txt`: a microdesc
   consensus from a chutney test network and the matching authority certificates.
 - `cert/certs_test.go`: CERTS cell certificates (types 2, 4, 5, 7) from a
