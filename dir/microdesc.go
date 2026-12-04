@@ -24,8 +24,10 @@ type Microdesc struct {
 	// FamilyIDs are "family-ids" entries (proposal 321 "happy families"):
 	// relays sharing any family ID are in the same family.
 	FamilyIDs []string
-	Policy4    string // "p" summary, e.g. "accept 80,443"
-	Policy6    string
+	Policy4   string // "p" summary, e.g. "accept 80,443"
+	Policy6   string
+	// Raw is the document as received, for caching.
+	Raw []byte
 }
 
 // ParseMicrodescs splits a concatenation of microdescriptors (as served by
@@ -69,11 +71,16 @@ func startsDesc(b []byte) bool {
 	return bytes.HasPrefix(b, []byte("onion-key\n")) || bytes.HasPrefix(b, []byte("onion-key ")) || bytes.HasPrefix(b, []byte("ntor-onion-key "))
 }
 
-func hasNtor(b []byte) bool { return bytes.Contains(b, []byte("\nntor-onion-key ")) }
+// hasNtor reports whether a descriptor segment already has its
+// ntor-onion-key line. Microdescriptors without the legacy TAP "onion-key"
+// (proposal 350) start with ntor-onion-key itself.
+func hasNtor(b []byte) bool {
+	return bytes.HasPrefix(b, []byte("ntor-onion-key ")) || bytes.Contains(b, []byte("\nntor-onion-key "))
+}
 
 // ParseMicrodesc parses one microdescriptor.
 func ParseMicrodesc(doc []byte) (*Microdesc, error) {
-	m := &Microdesc{Digest: sha256.Sum256(doc)}
+	m := &Microdesc{Digest: sha256.Sum256(doc), Raw: append([]byte(nil), doc...)}
 	inObj := false
 	gotNtor := false
 	for _, raw := range strings.Split(string(doc), "\n") {

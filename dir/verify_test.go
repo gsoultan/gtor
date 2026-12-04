@@ -155,3 +155,12 @@ func TestPolicyAllows(t *testing.T) {
 		t.Fatal("PolicyAllowsAny")
 	}
 }
+
+func TestMicrodescsWithoutTAPKey(t *testing.T) {
+	doc := []byte("ntor-onion-key gkQqYIYcecF1KwS2wVV/oVQAuf6oeTWzswXFkEVs/nE\nid ed25519 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n" +
+		"ntor-onion-key gkQqYIYcecF1KwS2wVV/oVQAuf6oeTWzswXFkEVs/nE\np accept 443\n")
+	mds, err := ParseMicrodescs(doc)
+	if err != nil || len(mds) != 2 || mds[1].Policy4 != "accept 443" {
+		t.Fatalf("got %d, %v", len(mds), err)
+	}
+}

@@ -181,3 +181,34 @@ func TestWrongNtorKey(t *testing.T) {
 		t.Fatal("handshake with the wrong onion key succeeded")
 	}
 }
+
+func TestStreamReadDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	r := relay(t)
+	r.Exit = echoExit
+	circ, err := circuit.CreateFast(ctx, channel(t, ctx, r), circuit.Params{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer circ.Close()
+	s, err := circ.Begin(ctx, "echo.example:7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	var ne net.Error
+	if _, err := s.Read(make([]byte, 10)); !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("got %v", err)
+	}
+	s.SetReadDeadline(time.Time{})
+	s.Write([]byte("ping"))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(s, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("after deadline reset: %q %v", buf, err)
+	}
+	if s.RemoteAddr().String() != "echo.example:7" {
+		t.Fatal("remote addr")
+	}
+}

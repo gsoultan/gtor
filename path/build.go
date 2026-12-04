@@ -39,16 +39,16 @@ func (n *NetDir) Path(guard *Relay, s Spec) ([]*Relay, error) {
 	var err error
 	if s.Port != 0 {
 		last, err = n.Pick(Exit, func(r *Relay) bool {
-			return base(r) && r.IsExit() && dir.PolicyAllows(r.MD.Policy4, s.Port) && Compatible(r, guard)
+			return base(r) && r.IsExit() && dir.PolicyAllows(r.MD.Policy4, s.Port) && n.Compatible(r, guard)
 		})
 	} else {
-		last, err = n.Pick(Middle, func(r *Relay) bool { return base(r) && Compatible(r, guard) })
+		last, err = n.Pick(Middle, func(r *Relay) bool { return base(r) && n.Compatible(r, guard) })
 	}
 	if err != nil {
 		return nil, fmt.Errorf("path: last hop: %w", err)
 	}
 	middle, err := n.Pick(Middle, func(r *Relay) bool {
-		return base(r) && r.Identity != last.Identity && Compatible(r, guard, last)
+		return base(r) && r.Identity != last.Identity && n.Compatible(r, guard, last)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("path: middle hop: %w", err)

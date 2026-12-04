@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync"
+	"time"
 
 	"github.com/gsoultan/gtor/cell"
 )
@@ -42,9 +44,10 @@ func (e *EndError) Error() string { return fmt.Sprintf("circuit: stream ended (r
 
 // Stream is a Tor stream: a reliable byte stream to the hop that opened it.
 type Stream struct {
-	c   *Circuit
-	id  uint16
-	hop int
+	c      *Circuit
+	id     uint16
+	hop    int
+	target string
 
 	pkgWin int // guarded by c.mu
 
@@ -58,7 +61,53 @@ type Stream struct {
 	endErr   error // set when the far end closed
 	closed   bool  // we closed
 	connOnce sync.Once
+	rdl, wdl time.Time // deadlines (net.Conn)
 }
+
+// ErrDeadline is returned when a read or write deadline passes; it
+// satisfies net.Error with Timeout() true.
+var ErrDeadline error = deadlineErr{}
+
+type deadlineErr struct{}
+
+func (deadlineErr) Error() string   { return "circuit: i/o timeout" }
+func (deadlineErr) Timeout() bool   { return true }
+func (deadlineErr) Temporary() bool { return true }
+
+// SetReadDeadline implements net.Conn.
+func (s *Stream) SetReadDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.rdl = t
+	s.mu.Unlock()
+	s.wake()
+	return nil
+}
+
+// SetWriteDeadline implements net.Conn.
+func (s *Stream) SetWriteDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.wdl = t
+	s.mu.Unlock()
+	return nil
+}
+
+// SetDeadline implements net.Conn.
+func (s *Stream) SetDeadline(t time.Time) error {
+	s.SetReadDeadline(t)
+	return s.SetWriteDeadline(t)
+}
+
+// Addr is the placeholder address of a Tor stream.
+type Addr string
+
+func (a Addr) Network() string { return "tor" }
+func (a Addr) String() string  { return string(a) }
+
+// LocalAddr implements net.Conn.
+func (s *Stream) LocalAddr() net.Addr { return Addr("tor-client") }
+
+// RemoteAddr implements net.Conn: the requested target.
+func (s *Stream) RemoteAddr() net.Addr { return Addr(s.target) }
 
 func (c *Circuit) newStream(hop int) (*Stream, error) {
 	c.mu.Lock()
@@ -91,7 +140,11 @@ func (c *Circuit) BeginDir(ctx context.Context) (*Stream, error) {
 // which must be an exit that allows it (tor-spec §6.2). gtor sends no
 // flags, as C tor does by default.
 func (c *Circuit) Begin(ctx context.Context, hostport string) (*Stream, error) {
-	return c.begin(ctx, cell.RelayBegin, append([]byte(hostport), 0))
+	st, err := c.begin(ctx, cell.RelayBegin, append([]byte(hostport), 0))
+	if st != nil {
+		st.target = hostport
+	}
+	return st, err
 }
 
 func (c *Circuit) begin(ctx context.Context, cmd cell.RelayCommand, body []byte) (*Stream, error) {
@@ -223,14 +276,40 @@ func (s *Stream) Read(p []byte) (int, error) {
 			s.mu.Unlock()
 			return 0, io.ErrClosedPipe
 		}
+		dl := s.rdl
 		s.mu.Unlock()
-		<-s.notify
+		if dl.IsZero() {
+			<-s.notify
+			continue
+		}
+		wait := time.Until(dl)
+		if wait <= 0 {
+			return 0, ErrDeadline
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-s.notify:
+		case <-t.C:
+		}
+		t.Stop()
 	}
 }
 
 // Write sends data in cells of up to 498 bytes.
 func (s *Stream) Write(p []byte) (int, error) {
-	return s.WriteContext(context.Background(), p)
+	s.mu.Lock()
+	dl := s.wdl
+	s.mu.Unlock()
+	if dl.IsZero() {
+		return s.WriteContext(context.Background(), p)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), dl)
+	defer cancel()
+	n, err := s.WriteContext(ctx, p)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = ErrDeadline
+	}
+	return n, err
 }
 
 // WriteContext is Write with cancellation while waiting for window.
@@ -278,3 +357,5 @@ func (s *Stream) Close() error {
 	defer s.c.mu.Unlock()
 	return s.c.sendLocked(s.hop, cell.RelayCell{Command: cell.RelayEnd, StreamID: s.id, Data: []byte{EndDone}})
 }
+
+var _ net.Conn = (*Stream)(nil)

@@ -33,6 +33,8 @@ type AuthCert struct {
 	// SigningKeyDigest is the SHA-1 of the DER signing key, as named by
 	// directory-signature lines.
 	SigningKeyDigest [20]byte
+	// Raw is the certificate as received, for caching.
+	Raw []byte
 }
 
 // ParseAuthCerts parses and verifies a concatenation of key certificates
@@ -74,7 +76,7 @@ func ParseAuthCert(doc []byte) (*AuthCert, error) {
 	if !bytes.HasPrefix(doc, []byte("dir-key-certificate-version 3\n")) {
 		return nil, errors.New("dir: not a v3 authority key certificate")
 	}
-	c := &AuthCert{}
+	c := &AuthCert{Raw: append([]byte(nil), doc...)}
 	var fp, crossSig, certSig []byte
 	var idDER, signDER []byte
 	seen := map[string]bool{}

@@ -58,6 +58,9 @@ type NetDir struct {
 	Relays    []*Relay
 	byRSA     map[[20]byte]*Relay
 	scale     float64
+	// AllowSameSubnet disables the /16 rule (EnforceDistinctSubnets 0);
+	// only for private test networks.
+	AllowSameSubnet bool
 }
 
 // NewNetDir joins the consensus with microdescriptors.
@@ -238,12 +241,19 @@ func SameSubnet(a, b *Relay) bool {
 
 // Compatible reports whether r may share a circuit with every relay in
 // others.
-func Compatible(r *Relay, others ...*Relay) bool {
+func Compatible(r *Relay, others ...*Relay) bool { return compatible(false, r, others...) }
+
+// Compatible applies the family and (unless disabled) subnet rules.
+func (n *NetDir) Compatible(r *Relay, others ...*Relay) bool {
+	return compatible(n.AllowSameSubnet, r, others...)
+}
+
+func compatible(sameSubnetOK bool, r *Relay, others ...*Relay) bool {
 	for _, o := range others {
 		if o == nil {
 			continue
 		}
-		if SameFamily(r, o) || SameSubnet(r, o) {
+		if r.Identity == o.Identity || SameFamily(r, o) || (!sameSubnetOK && SameSubnet(r, o)) {
 			return false
 		}
 	}

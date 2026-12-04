@@ -3,12 +3,17 @@
 A Tor client written from scratch in pure Go, built to the Tor specification.
 No C, no cgo, no `tor` binary.
 
-Status: **M1 and M2 done**. gtor can bootstrap from a fallback directory,
+Status: **M1, M2 and M3 done**. gtor can bootstrap from a fallback directory,
 verify the consensus against the directory authorities, download
 microdescriptors, build three-hop circuits and carry streams. Live testing
-against the real network is done with `cmd/gtor-check` (see below). Path
-selection, guards (M3), onion services (M4) and the SOCKS front end (M5) are
-next. See [PLAN.md](PLAN.md) for milestones and the test strategy.
+against the real network is done with `cmd/gtor-check` (see below). Onion
+services (M4) and the SOCKS front end (M5) are next.
+
+```go
+c, err := gtor.New(gtor.Config{DataDir: "/var/lib/myapp/tor"})
+err = c.Bootstrap(ctx)
+conn, err := c.DialIsolated(ctx, "engagement-42", "tcp", "example.com:443")
+``` See [PLAN.md](PLAN.md) for milestones and the test strategy.
 
 | Package | What it implements | Spec |
 |---|---|---|
@@ -23,7 +28,9 @@ next. See [PLAN.md](PLAN.md) for milestones and the test strategy.
 | `crypto/fast` | CREATE_FAST handshake, KDF-TOR | tor-spec §5.1.5, §5.2.1 |
 | `circuit` | CREATE_FAST / CREATE2 / EXTEND2, relay cell crypto, BEGIN / BEGIN_DIR streams, authenticated circuit SENDMEs, stream flow control, RELAY_EARLY accounting | tor-spec §5, §6, §7 |
 | `dirclient` | bootstrap from fallbacks over BEGIN_DIR, consensus + certificate download and verification, microdescriptor download | dir-spec §4, §5 |
-| `internal/testnet` | in-process relays for tests (link, CREATE*, EXTEND2 forwarding, exits, directory) | |
+| `path` | relay selection with consensus bandwidth weights, family and subnet rules, persistent guards (guard-spec) | path-spec §2.2; guard-spec |
+| `gtor` (root) | `Client`: bootstrap, directory cache and refresh, circuit reuse and isolation, `Dial` | |
+| `internal/testnet` | in-process relays and a signing authority: a whole private Tor network for tests | |
 
 Verified against the spec's published test vectors: KDF-RFC5869 (proposal 216),
 the full hs-ntor INTRODUCE1 / RENDEZVOUS exchange (rend-spec-v3 App. G.1), the
