@@ -224,6 +224,9 @@ func (c *Conn) clientHandshake(t Target, tlsCert []byte, peer netip.Addr, cfg *C
 func (c *Conn) readVersions() (uint16, error) {
 	cl, err := cell.Codec{}.Read(c.r)
 	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, fmt.Errorf("link: peer closed the connection after TLS without speaking Tor (a TLS-intercepting proxy or firewall in the path?): %w", err)
+		}
 		return 0, fmt.Errorf("link: versions: %w", err)
 	}
 	if cl.Command != cell.Versions {

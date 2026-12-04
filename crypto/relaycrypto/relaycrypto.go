@@ -33,7 +33,14 @@ import (
 type Hop struct {
 	fwd, bwd       cipher.Stream
 	fwdDig, bwdDig hash.Hash
+	// lastFwd and lastBwd are the running digests (truncated to 20 bytes)
+	// after the most recent cell in each direction: authenticated SENDMEs
+	// carry them (tor-spec §7.3.1).
+	lastFwd, lastBwd [20]byte
 }
+
+// SendmeDigestLen is the size of an authenticated SENDME digest.
+const SendmeDigestLen = 20
 
 // NewHop builds a standard (AES-128 / SHA-1) hop from Df, Db, Kf, Kb.
 func NewHop(df, db, kf, kb []byte) (*Hop, error) {
@@ -70,17 +77,19 @@ func ctr(key []byte) (cipher.Stream, error) {
 
 // seal sets the digest field of an unencrypted relay body from d (updating
 // the running digest, which includes the whole body with digest zeroed).
-func seal(d hash.Hash, body []byte) {
+func seal(d hash.Hash, body []byte, last *[20]byte) {
 	for i := 0; i < cell.DigestLen; i++ {
 		body[cell.DigestOffset+i] = 0
 	}
 	d.Write(body)
-	copy(body[cell.DigestOffset:], d.Sum(nil)[:cell.DigestLen])
+	sum := d.Sum(nil)
+	copy(last[:], sum)
+	copy(body[cell.DigestOffset:], sum[:cell.DigestLen])
 }
 
 // recognize reports whether a decrypted body is addressed to this hop. The
 // running digest is advanced only if it is.
-func recognize(d hash.Hash, body []byte) (bool, error) {
+func recognize(d hash.Hash, body []byte, last *[20]byte) (bool, error) {
 	if cell.Recognized(body) != 0 {
 		return false, nil
 	}
@@ -94,9 +103,12 @@ func recognize(d hash.Hash, body []byte) (bool, error) {
 		body[cell.DigestOffset+i] = 0
 	}
 	d.Write(body)
-	ok := subtle.ConstantTimeCompare(d.Sum(nil)[:cell.DigestLen], got[:]) == 1
+	sum := d.Sum(nil)
+	ok := subtle.ConstantTimeCompare(sum[:cell.DigestLen], got[:]) == 1
 	copy(body[cell.DigestOffset:], got[:])
-	if !ok {
+	if ok {
+		copy(last[:], sum)
+	} else {
 		if err := d.(encoding.BinaryUnmarshaler).UnmarshalBinary(saved); err != nil {
 			return false, err
 		}
@@ -124,7 +136,7 @@ func (c *OriginCircuit) Encrypt(target int, body []byte) error {
 	if len(body) != cell.PayloadLen {
 		return errors.New("relaycrypto: body must be PAYLOAD_LEN bytes")
 	}
-	seal(c.hops[target].fwdDig, body)
+	seal(c.hops[target].fwdDig, body, &c.hops[target].lastFwd)
 	for i := target; i >= 0; i-- {
 		c.hops[i].fwd.XORKeyStream(body, body)
 	}
@@ -143,7 +155,7 @@ func (c *OriginCircuit) Decrypt(body []byte) (int, error) {
 	}
 	for i, h := range c.hops {
 		h.bwd.XORKeyStream(body, body)
-		ok, err := recognize(h.bwdDig, body)
+		ok, err := recognize(h.bwdDig, body, &h.lastBwd)
 		if err != nil {
 			return -1, err
 		}
@@ -164,14 +176,26 @@ func NewRelaySide(h *Hop) *RelaySide { return &RelaySide{h: h} }
 // this relay (else it is passed on).
 func (r *RelaySide) Forward(body []byte) (recognized bool, err error) {
 	r.h.fwd.XORKeyStream(body, body)
-	return recognize(r.h.fwdDig, body)
+	return recognize(r.h.fwdDig, body, &r.h.lastFwd)
 }
 
 // Originate seals and encrypts a relay body this relay sends back.
 func (r *RelaySide) Originate(body []byte) {
-	seal(r.h.bwdDig, body)
+	seal(r.h.bwdDig, body, &r.h.lastBwd)
 	r.h.bwd.XORKeyStream(body, body)
 }
 
 // Backward adds this relay's layer to a cell from further along.
 func (r *RelaySide) Backward(body []byte) { r.h.bwd.XORKeyStream(body, body) }
+
+// LastSent returns the forward digest of the last cell sent to hop.
+func (c *OriginCircuit) LastSent(hop int) [20]byte { return c.hops[hop].lastFwd }
+
+// LastReceived returns the backward digest of the last cell hop sent us.
+func (c *OriginCircuit) LastReceived(hop int) [20]byte { return c.hops[hop].lastBwd }
+
+// LastReceived returns the digest of the last cell this relay recognized.
+func (r *RelaySide) LastReceived() [20]byte { return r.h.lastFwd }
+
+// LastSent returns the digest of the last cell this relay originated.
+func (r *RelaySide) LastSent() [20]byte { return r.h.lastBwd }
