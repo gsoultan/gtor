@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -99,6 +100,25 @@ type Network struct {
 	Consensus, Certs, Microdescs string
 	// ConsensusFetches counts consensus downloads.
 	ConsensusFetches atomic.Int64
+
+	mu    sync.Mutex
+	descs map[string]string // onion descriptors by base64 blinded key
+}
+
+// PublishDescriptor serves an onion descriptor at /tor/hs/3/<key>.
+func (nw *Network) PublishDescriptor(key, doc string) {
+	nw.mu.Lock()
+	nw.descs[key] = doc
+	nw.mu.Unlock()
+}
+
+// Violations collects protocol errors seen by every relay.
+func (nw *Network) Violations() []error {
+	var out []error
+	for _, r := range nw.Relays {
+		out = append(out, r.Violations()...)
+	}
+	return out
 }
 
 // NewNetwork starts n relays; the last nExits are exits. Every relay serves
@@ -108,7 +128,7 @@ func NewNetwork(n, nExits int, now time.Time) (*Network, error) {
 	if err != nil {
 		return nil, err
 	}
-	nw := &Network{Auth: auth, Exits: map[*Relay]bool{}}
+	nw := &Network{Auth: auth, Exits: map[*Relay]bool{}, descs: map[string]string{}}
 	for i := 0; i < n; i++ {
 		r, err := Start()
 		if err != nil {
@@ -132,7 +152,7 @@ func (nw *Network) build(now time.Time) {
 	var b, mds strings.Builder
 	b.WriteString("network-status-version 3 microdesc\nvote-status consensus\nconsensus-method 33\n")
 	fmt.Fprintf(&b, "valid-after %s\nfresh-until %s\nvalid-until %s\n", va.Format(tl), va.Add(time.Hour).Format(tl), va.Add(3*time.Hour).Format(tl))
-	b.WriteString("known-flags Exit Fast Guard Running Stable V2Dir Valid\n")
+	b.WriteString("known-flags Exit Fast Guard HSDir Running Stable V2Dir Valid\n")
 	b.WriteString("params circwindow=1000 sendme_accept_min_version=1\n")
 	fp := nw.Auth.V3Ident()
 	fmt.Fprintf(&b, "dir-source test %X 127.0.0.1 127.0.0.1 0 0\n", fp)
@@ -143,9 +163,9 @@ func (nw *Network) build(now time.Time) {
 		id := r.Link.Keys.ID()
 		fmt.Fprintf(&b, "r relay%d %s %s 127.0.0.1 %d 0\n", i, base64.RawStdEncoding.EncodeToString(id.RSA[:]), va.Format(tl), r.Addr.Port())
 		fmt.Fprintf(&b, "m %s\n", base64.RawStdEncoding.EncodeToString(d[:]))
-		flags := "Fast Guard Running Stable V2Dir Valid"
+		flags := "Fast Guard HSDir Running Stable V2Dir Valid"
 		if nw.Exits[r] {
-			flags = "Exit Fast Running Stable V2Dir Valid"
+			flags = "Exit Fast HSDir Running Stable V2Dir Valid"
 		}
 		fmt.Fprintf(&b, "s %s\nw Bandwidth=%d\n", flags, 1000+i)
 	}
@@ -179,6 +199,15 @@ func (nw *Network) serveDir(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(nw.Certs))
 	case strings.HasPrefix(r.URL.Path, "/tor/micro/d/"):
 		w.Write([]byte(nw.Microdescs))
+	case strings.HasPrefix(r.URL.Path, "/tor/hs/3/"):
+		nw.mu.Lock()
+		d, ok := nw.descs[strings.TrimPrefix(r.URL.Path, "/tor/hs/3/")]
+		nw.mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(d))
 	default:
 		http.NotFound(w, r)
 	}

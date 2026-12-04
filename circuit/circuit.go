@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"sync"
 
 	"github.com/gsoultan/gtor/cell"
@@ -77,6 +78,7 @@ type Circuit struct {
 	early     int
 	windowed  chan struct{} // closed and replaced whenever a window opens
 	ctrl      chan ctrlMsg
+	accept    chan *Stream // non-nil when incoming BEGINs are accepted
 	dead      chan struct{}
 	err       error
 	closeOnce sync.Once
@@ -200,6 +202,39 @@ func (c *Circuit) addHop(h *relaycrypto.Hop) {
 	w := c.params.circWindow()
 	c.hops = append(c.hops, &hopState{pkgWin: w, delivWin: w})
 }
+
+// EnableAccept makes the circuit accept RELAY_BEGIN cells from its last
+// hop, as an onion service does on a rendezvous circuit. Accepted streams
+// are returned by Accept.
+func (c *Circuit) EnableAccept() {
+	c.mu.Lock()
+	if c.accept == nil {
+		c.accept = make(chan *Stream, 64)
+	}
+	c.mu.Unlock()
+}
+
+// Accept returns the next stream a client opened (see EnableAccept).
+func (c *Circuit) Accept(ctx context.Context) (*Stream, error) {
+	c.mu.Lock()
+	ch := c.accept
+	c.mu.Unlock()
+	if ch == nil {
+		return nil, errors.New("circuit: accepting is not enabled")
+	}
+	select {
+	case s := <-ch:
+		return s, nil
+	case <-c.dead:
+		return nil, c.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// AddVirtualHop appends an end-to-end hop that is not a relay, such as the
+// onion service's layer after a rendezvous (rend-spec-v3 §4.2.1).
+func (c *Circuit) AddVirtualHop(h *relaycrypto.Hop) { c.addHop(h) }
 
 // Len returns the number of hops.
 func (c *Circuit) Len() int {
@@ -372,6 +407,25 @@ func (c *Circuit) handleRelay(body []byte) error {
 		}
 	}
 	s := c.streams[rc.StreamID]
+	if s == nil && rc.Command == cell.RelayBegin && c.accept != nil && hop == len(c.hops)-1 {
+		// An onion service accepting a client's stream (rend-spec-v3 §4).
+		target, _, _ := strings.Cut(string(rc.Data), "\x00")
+		s = &Stream{c: c, id: rc.StreamID, hop: hop, target: target, pkgWin: StreamWindow, delivWin: StreamWindow,
+			connected: make(chan struct{}), notify: make(chan struct{}, 1)}
+		s.markConnected()
+		c.streams[rc.StreamID] = s
+		err := c.sendLocked(hop, cell.RelayCell{Command: cell.RelayConnected, StreamID: rc.StreamID})
+		c.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		select {
+		case c.accept <- s:
+		default:
+			s.Close() // nobody is accepting fast enough
+		}
+		return nil
+	}
 	if s == nil || s.hop != hop {
 		c.mu.Unlock()
 		return nil // late cells for a stream we closed are normal
@@ -473,15 +527,22 @@ func (c *Circuit) sendData(ctx context.Context, s *Stream, data []byte) error {
 
 // ExtendTarget describes the next hop for EXTEND2.
 type ExtendTarget struct {
-	Addrs   []netip.AddrPort
-	RSA     [20]byte
-	Ed25519 [32]byte // zero when unknown
-	NtorKey [32]byte
+	// RawLinkSpecs, when set, is a complete link specifier block (NSPEC
+	// and specifiers) sent verbatim, as onion-service descriptors require
+	// for introduction points; Addrs and Ed25519 are then ignored.
+	RawLinkSpecs []byte
+	Addrs        []netip.AddrPort
+	RSA          [20]byte
+	Ed25519      [32]byte // zero when unknown
+	NtorKey      [32]byte
 }
 
-// linkSpecs encodes EXTEND2 link specifiers in C tor's order: IPv4, legacy
+// LinkSpecs encodes EXTEND2 link specifiers in C tor's order: IPv4, legacy
 // identity, Ed25519 identity, IPv6 (tor-spec §5.1.2).
-func (t ExtendTarget) linkSpecs() ([]byte, error) {
+func (t ExtendTarget) LinkSpecs() ([]byte, error) {
+	if len(t.RawLinkSpecs) > 0 {
+		return append([]byte(nil), t.RawLinkSpecs...), nil
+	}
 	var v4, v6 *netip.AddrPort
 	for i := range t.Addrs {
 		a := t.Addrs[i]
@@ -520,7 +581,7 @@ func (t ExtendTarget) linkSpecs() ([]byte, error) {
 
 // Extend adds a hop with EXTEND2 and an ntor handshake.
 func (c *Circuit) Extend(ctx context.Context, t ExtendTarget) error {
-	specs, err := t.linkSpecs()
+	specs, err := t.LinkSpecs()
 	if err != nil {
 		return err
 	}

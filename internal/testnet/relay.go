@@ -51,6 +51,10 @@ type Relay struct {
 
 	ln net.Listener
 	mu sync.Mutex
+	// Onion-service roles: circuits registered as introduction points (by
+	// auth key) and rendezvous points (by cookie).
+	intros map[[32]byte]*rcirc
+	rends  map[[20]byte]*rcirc
 	// Errors records protocol violations the relay detected in the client.
 	Errors []error
 }
@@ -61,7 +65,7 @@ func Start() (*Relay, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Relay{Link: lr}
+	r := &Relay{Link: lr, intros: map[[32]byte]*rcirc{}, rends: map[[20]byte]*rcirc{}}
 	rand.Read(r.NtorSec[:])
 	pub, err := curve25519.X25519(r.NtorSec[:], curve25519.Basepoint)
 	if err != nil {
@@ -133,11 +137,12 @@ type conn struct {
 
 // rcirc is the relay's state for one circuit.
 type rcirc struct {
-	conn *conn
-	id   uint32
-	mu   sync.Mutex
-	side *relaycrypto.RelaySide
-	next *link.Circ // set after EXTEND2
+	conn   *conn
+	id     uint32
+	mu     sync.Mutex
+	side   *relaycrypto.RelaySide
+	next   *link.Circ // set after EXTEND2
+	joined *rcirc     // the other half of a rendezvous
 
 	pkgWin, delivWin int
 	expect           [][20]byte
@@ -215,6 +220,17 @@ func (cn *conn) newCirc(id uint32, hop *relaycrypto.Hop) {
 func (rc *rcirc) forward(body []byte) {
 	rc.mu.Lock()
 	ok, err := rc.side.Forward(body)
+	if err == nil && !ok && rc.next == nil && rc.joined != nil {
+		// Spliced rendezvous: pass the cell to the other circuit as a
+		// backward cell, adding our layer for that side.
+		j := rc.joined
+		rc.mu.Unlock()
+		j.mu.Lock()
+		j.side.Backward(body)
+		j.conn.c.WriteCell(cell.Cell{CircID: j.id, Command: cell.Relay, Payload: body})
+		j.mu.Unlock()
+		return
+	}
 	if err != nil || (!ok && rc.next == nil) {
 		rc.mu.Unlock()
 		rc.conn.r.violation(errors.New("unrecognized relay cell at last hop"))
@@ -336,6 +352,69 @@ func (rc *rcirc) handle(m cell.RelayCell) {
 		}
 	case cell.RelayExtend2:
 		go rc.extend(m.Data)
+	case cell.RelayEstablishIntro:
+		if len(m.Data) < 3+32 || m.Data[0] != 2 {
+			rc.conn.r.violation(errors.New("bad ESTABLISH_INTRO"))
+			return
+		}
+		var k [32]byte
+		copy(k[:], m.Data[3:35])
+		r := rc.conn.r
+		r.mu.Lock()
+		r.intros[k] = rc
+		r.mu.Unlock()
+		rc.send(cell.RelayCell{Command: cell.RelayIntroEstablished, Data: []byte{0}})
+	case cell.RelayIntroduce1:
+		if len(m.Data) < 20+3+32 {
+			rc.conn.r.violation(errors.New("short INTRODUCE1"))
+			return
+		}
+		var k [32]byte
+		copy(k[:], m.Data[23:55])
+		r := rc.conn.r
+		r.mu.Lock()
+		svc := r.intros[k]
+		r.mu.Unlock()
+		if svc == nil {
+			rc.send(cell.RelayCell{Command: cell.RelayIntroduceAck, Data: []byte{0, 1, 0}})
+			return
+		}
+		svc.send(cell.RelayCell{Command: cell.RelayIntroduce2, Data: m.Data})
+		rc.send(cell.RelayCell{Command: cell.RelayIntroduceAck, Data: []byte{0, 0, 0}})
+	case cell.RelayEstablishRendezvous:
+		if len(m.Data) < 20 {
+			rc.conn.r.violation(errors.New("short ESTABLISH_RENDEZVOUS"))
+			return
+		}
+		var ck [20]byte
+		copy(ck[:], m.Data)
+		r := rc.conn.r
+		r.mu.Lock()
+		r.rends[ck] = rc
+		r.mu.Unlock()
+		rc.send(cell.RelayCell{Command: cell.RelayRendezvousEstablished})
+	case cell.RelayRendezvous1:
+		if len(m.Data) < 20 {
+			return
+		}
+		var ck [20]byte
+		copy(ck[:], m.Data)
+		r := rc.conn.r
+		r.mu.Lock()
+		client := r.rends[ck]
+		delete(r.rends, ck)
+		r.mu.Unlock()
+		if client == nil {
+			rc.conn.r.violation(errors.New("RENDEZVOUS1 with unknown cookie"))
+			return
+		}
+		client.send(cell.RelayCell{Command: cell.RelayRendezvous2, Data: m.Data[20:]})
+		client.mu.Lock()
+		client.joined = rc
+		client.mu.Unlock()
+		rc.mu.Lock()
+		rc.joined = client
+		rc.mu.Unlock()
 	}
 }
 

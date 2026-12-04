@@ -30,6 +30,7 @@ import (
 	"github.com/gsoultan/gtor/circuit"
 	"github.com/gsoultan/gtor/dir"
 	"github.com/gsoultan/gtor/dirclient"
+	"github.com/gsoultan/gtor/hs"
 	"github.com/gsoultan/gtor/link"
 	"github.com/gsoultan/gtor/path"
 )
@@ -47,6 +48,10 @@ type Config struct {
 	// first one (C tor's MaxCircuitDirtiness, default 10 minutes).
 	MaxCircuitDirtiness time.Duration
 
+	// OnionClientKeys are x25519 client-authorization secret keys for
+	// onion services that require them, by address ("xyz.onion").
+	OnionClientKeys map[string][32]byte
+
 	// Test-network overrides.
 	Fallbacks       []dir.Fallback
 	Trusted         [][20]byte
@@ -58,14 +63,16 @@ type Config struct {
 type Client struct {
 	cfg Config
 
-	mu      sync.Mutex
-	netdir  *path.NetDir
-	certs   []*dir.AuthCert
-	guards  *path.Guards
-	chans   map[[20]byte]*link.Channel
-	pool    []*pooled
-	closed  bool
-	refresh *time.Timer
+	mu        sync.Mutex
+	netdir    *path.NetDir
+	certs     []*dir.AuthCert
+	guards    *path.Guards
+	chans     map[[20]byte]*link.Channel
+	pool      []*pooled
+	closed    bool
+	refresh   *time.Timer
+	vanguards []vanguard
+	hs        *hs.Client
 }
 
 type pooled struct {
@@ -74,6 +81,7 @@ type pooled struct {
 	iso   string
 	dirty time.Time // first stream attached; zero while clean
 	guard [20]byte
+	onion string // set for rendezvous circuits
 }
 
 // New creates a client. Call Bootstrap before Dial.
@@ -353,42 +361,43 @@ func (c *Client) BuildCircuit(ctx context.Context, spec path.Spec) (*circuit.Cir
 		if err != nil {
 			return nil, nil, err
 		}
-		ch, err := c.channel(ctx, guard)
+		circ, err := c.buildPath(ctx, hops)
 		if err != nil {
-			c.guards.Report(guard.Identity, false, c.now())
 			lastErr = err
 			continue
 		}
-		c.mu.Lock()
-		params := c.circParams()
-		c.mu.Unlock()
-		circ, err := circuit.Create(ctx, ch, guard.Identity, guard.MD.NtorKey, params)
-		if err != nil {
-			c.guards.Report(guard.Identity, false, c.now())
-			lastErr = err
-			continue
-		}
-		ok := true
-		for _, h := range hops[1:] {
-			if err := circ.Extend(ctx, h.ExtendTarget()); err != nil {
-				circ.Close()
-				lastErr = fmt.Errorf("extend to %s: %w", h.Nickname, err)
-				ok = false
-				break
-			}
-		}
-		if !ok {
-			// A failure past the guard says nothing about the guard.
-			continue
-		}
-		c.guards.Report(guard.Identity, true, c.now())
 		return circ, hops, nil
 	}
 	return nil, nil, fmt.Errorf("gtor: could not build a circuit: %w", lastErr)
 }
 
-// ErrOnion is returned for .onion addresses until onion services land (M4).
-var ErrOnion = errors.New("gtor: .onion addresses are not supported yet")
+// buildPath creates a circuit through hops (hops[0] is the guard) and
+// reports the guard's reachability.
+func (c *Client) buildPath(ctx context.Context, hops []*path.Relay) (*circuit.Circuit, error) {
+	guard := hops[0]
+	ch, err := c.channel(ctx, guard)
+	if err != nil {
+		c.guards.Report(guard.Identity, false, c.now())
+		return nil, err
+	}
+	c.mu.Lock()
+	params := c.circParams()
+	c.mu.Unlock()
+	circ, err := circuit.Create(ctx, ch, guard.Identity, guard.MD.NtorKey, params)
+	if err != nil {
+		c.guards.Report(guard.Identity, false, c.now())
+		return nil, err
+	}
+	for _, h := range hops[1:] {
+		if err := circ.Extend(ctx, h.ExtendTarget()); err != nil {
+			circ.Close()
+			// A failure past the guard says nothing about the guard.
+			return nil, fmt.Errorf("extend to %s: %w", h.Nickname, err)
+		}
+	}
+	c.guards.Report(guard.Identity, true, c.now())
+	return circ, nil
+}
 
 // Dial opens a stream to addr ("host:port") through Tor. network must be
 // "tcp", "tcp4" or "tcp6". The host is resolved by the exit, never locally.
@@ -413,8 +422,8 @@ func (c *Client) DialIsolated(ctx context.Context, iso, network, addr string) (n
 	if err != nil || port == 0 {
 		return nil, fmt.Errorf("gtor: bad port in %q", addr)
 	}
-	if strings.HasSuffix(strings.ToLower(strings.TrimSuffix(host, ".")), ".onion") {
-		return nil, ErrOnion
+	if h := strings.ToLower(strings.TrimSuffix(host, ".")); strings.HasSuffix(h, ".onion") {
+		return c.dialOnion(ctx, iso, h, uint16(port))
 	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {

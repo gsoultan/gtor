@@ -8,6 +8,7 @@
 package gtor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gsoultan/gtor/internal/testnet"
+	"github.com/gsoultan/gtor/internal/testnet/onionsvc"
+	"github.com/gsoultan/gtor/onion"
 )
 
 func testNetwork(t *testing.T) *testnet.Network {
@@ -86,7 +89,7 @@ func TestClientEndToEnd(t *testing.T) {
 	if _, err := c.Dial(ctx, "tcp", "blocked.example:25"); err == nil {
 		t.Fatal("dial to a refused destination succeeded")
 	}
-	if _, err := c.Dial(ctx, "tcp", "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvw.onion:80"); !errors.Is(err, ErrOnion) {
+	if _, err := c.Dial(ctx, "tcp", "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvw.onion:80"); !errors.Is(err, onion.ErrBadAddress) {
 		t.Fatalf("onion: %v", err)
 	}
 	primary := c.guards.Primary()
@@ -120,5 +123,41 @@ func TestClientRefresh(t *testing.T) {
 	// path (guard directory circuit, verification) runs end to end.
 	if err := c.Refresh(ctx); err == nil || err.Error() != "gtor: directory served an older consensus" {
 		t.Fatalf("refresh: %v", err)
+	}
+}
+
+func TestClientOnionService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	nw := testNetwork(t)
+	svc, err := onionsvc.Start(nw, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	c := testClient(t, nw, t.TempDir())
+	if err := c.Bootstrap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := c.Dial(ctx, "tcp", svc.Addr.String()+":80")
+	if err != nil {
+		t.Fatalf("dial onion: %v (service errors %v, relay errors %v)", err, svc.Errors(), nw.Violations())
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	msg := bytes.Repeat([]byte("onion!"), 20000)
+	go conn.Write(msg)
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(conn, got); err != nil || !bytes.Equal(got, msg) {
+		t.Fatalf("onion echo: %v (service errors %v)", err, svc.Errors())
+	}
+	// A second stream reuses the rendezvous circuit.
+	conn2, err := c.Dial(ctx, "tcp", svc.Addr.String()+":80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn2.Close()
+	if svc.Introductions() != 1 {
+		t.Errorf("introductions = %d, want 1 (rendezvous circuit reuse)", svc.Introductions())
 	}
 }

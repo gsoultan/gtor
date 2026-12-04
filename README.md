@@ -3,11 +3,12 @@
 A Tor client written from scratch in pure Go, built to the Tor specification.
 No C, no cgo, no `tor` binary.
 
-Status: **M1, M2 and M3 done**. gtor can bootstrap from a fallback directory,
+Status: **M1 to M4 done**. gtor can bootstrap from a fallback directory,
 verify the consensus against the directory authorities, download
-microdescriptors, build three-hop circuits and carry streams. Live testing
-against the real network is done with `cmd/gtor-check` (see below). Onion
-services (M4) and the SOCKS front end (M5) are next.
+microdescriptors, build three-hop circuits, carry streams and connect to v3
+onion services (`.onion` addresses, with optional client auth and
+vanguards-lite). Live testing against the real network is done with
+`cmd/gtor-check` (see below). The SOCKS front end (M5) is next.
 
 ```go
 c, err := gtor.New(gtor.Config{DataDir: "/var/lib/myapp/tor"})
@@ -27,6 +28,8 @@ conn, err := c.DialIsolated(ctx, "engagement-42", "tcp", "example.com:443")
 | `link` | TLS link handshake (VERSIONS, CERTS, AUTH_CHALLENGE, NETINFO) with identity pinning, circuit multiplexing over a channel | tor-spec §2, §4, §5.1.1 |
 | `crypto/fast` | CREATE_FAST handshake, KDF-TOR | tor-spec §5.1.5, §5.2.1 |
 | `circuit` | CREATE_FAST / CREATE2 / EXTEND2, relay cell crypto, BEGIN / BEGIN_DIR streams, authenticated circuit SENDMEs, stream flow control, RELAY_EARLY accounting | tor-spec §5, §6, §7 |
+| `hs` | onion service descriptors (both layers, client auth), HSDir hash ring, introduction and rendezvous client | rend-spec-v3 §2–4 |
+| `path` | relay selection with bandwidth weights, families, subnets, guards | path-spec; guard-spec |
 | `dirclient` | bootstrap from fallbacks over BEGIN_DIR, consensus + certificate download and verification, microdescriptor download | dir-spec §4, §5 |
 | `path` | relay selection with consensus bandwidth weights, family and subnet rules, persistent guards (guard-spec) | path-spec §2.2; guard-spec |
 | `gtor` (root) | `Client`: bootstrap, directory cache and refresh, circuit reuse and isolation, `Dial` | |
